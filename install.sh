@@ -97,28 +97,6 @@ if ! command -v go &>/dev/null; then
     exit 1
 fi
 
-if ! command -v gcc &>/dev/null; then
-    echo -e "${RED}Error: gcc is not installed${NC}"
-    echo "Install with: apt install build-essential (Debian/Ubuntu) or yum install gcc (RHEL/CentOS)"
-    exit 1
-fi
-
-# Check for libpcap headers (needed only by sniff and split tools)
-HAS_LIBPCAP=true
-if ! [ -f /usr/include/pcap.h ] \
-   && ! [ -f /usr/include/pcap/pcap.h ] \
-   && ! [ -f /usr/local/include/pcap.h ] \
-   && ! [ -f /opt/homebrew/include/pcap.h ] \
-   && ! pkg-config --exists libpcap 2>/dev/null; then
-    HAS_LIBPCAP=false
-    echo -e "${YELLOW}Warning: libpcap development headers not found${NC}"
-    echo "  The sniff and split tools will be skipped."
-    echo "  Install with: apt install libpcap-dev (Debian/Ubuntu/Kali)"
-    echo "             or yum install libpcap-devel (RHEL/CentOS)"
-    echo "             or brew install libpcap (macOS)"
-    echo ""
-fi
-
 # Determine script directory (where go.mod lives)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -131,6 +109,10 @@ fi
 # Discover tools
 tools=($(ls tools/))
 total=${#tools[@]}
+
+GO_BUILD_CACHE="${GOCACHE:-${TMPDIR:-/tmp}/gopacket-go-build-cache}"
+GO_MODULE_CACHE="${GOMODCACHE:-${TMPDIR:-/tmp}/gopacket-go-mod-cache}"
+mkdir -p "${GO_BUILD_CACHE}" "${GO_MODULE_CACHE}"
 
 echo "gopacket installer"
 echo "  Tools:   ${total}"
@@ -145,16 +127,9 @@ echo "Building ${total} tools..."
 mkdir -p "${BUILD_DIR}"
 
 failed=0
-skipped=0
 for tool in "${tools[@]}"; do
-    if ! $HAS_LIBPCAP && { [ "$tool" = "sniff" ] || [ "$tool" = "split" ]; }; then
-        echo -e "  ${tool}... ${YELLOW}skipped (libpcap-dev not installed)${NC}"
-        skipped=$((skipped + 1))
-        continue
-    fi
     echo -n "  ${tool}... "
-    if err=$(CGO_ENABLED=1 go build -o "${BUILD_DIR}/${tool}" \
-        -ldflags '-linkmode external -extldflags "-static-libgcc"' \
+    if err=$(GOCACHE="${GO_BUILD_CACHE}" GOMODCACHE="${GO_MODULE_CACHE}" CGO_ENABLED=0 go build -o "${BUILD_DIR}/${tool}" \
         "./tools/${tool}" 2>&1); then
         echo -e "${GREEN}ok${NC}"
     else
@@ -169,11 +144,7 @@ if [ $failed -gt 0 ]; then
     exit 1
 fi
 
-built=$((total - skipped))
-echo -e "\n${GREEN}Built ${built}/${total} tools successfully${NC}"
-if [ $skipped -gt 0 ]; then
-    echo -e "${YELLOW}Skipped ${skipped} tool(s) — install libpcap-dev to enable them${NC}"
-fi
+echo -e "\n${GREEN}Built ${total}/${total} tools successfully${NC}"
 
 if $build_only; then
     echo "Binaries are in ${BUILD_DIR}/"
@@ -204,7 +175,7 @@ for tool in "${tools[@]}"; do
     $SUDO chmod +x "$dest"
 done
 
-echo -e "${GREEN}Installed ${built} tools to ${INSTALL_DIR}/${NC}"
+echo -e "${GREEN}Installed ${total} tools to ${INSTALL_DIR}/${NC}"
 echo ""
 echo "Tools are available as:"
 echo "  gopacket-secretsdump, gopacket-smbclient, gopacket-psexec, etc."

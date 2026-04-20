@@ -20,12 +20,10 @@ cd gopacket
 make build
 ```
 
-Requires Go 1.24.13+, GCC, and libpcap development headers
-(install with `apt install build-essential libpcap-dev` on Debian/Ubuntu/Kali,
-or `yum install gcc libpcap-devel` on RHEL/CentOS, or `brew install libpcap` on macOS).
+Requires Go 1.24.13+.
 
-The libpcap headers are only needed by the `sniff` and `split` tools - if
-libpcap is missing, `install.sh` will skip those two and build the rest.
+The project builds with `CGO_ENABLED=0` and does not require GCC or libpcap
+development headers.
 
 To uninstall:
 ```bash
@@ -34,12 +32,8 @@ To uninstall:
 
 ## Proxychains Support
 
-All gopacket tools work through proxychains. Go binaries normally bypass proxychains because Go's runtime handles DNS and networking internally, skipping the `LD_PRELOAD` hooks that proxychains relies on. gopacket works around this by linking against the system C library for network operations, allowing proxychains to intercept connections normally.
-
-```bash
-proxychains gopacket-secretsdump 'domain/user:password@target'
-proxychains gopacket-smbclient -k -no-pass 'domain/user@dc.domain.local'
-```
+Proxychains compatibility is not a current project goal. The default build is a
+pure-Go `CGO_ENABLED=0` build.
 
 ## Documentation
 
@@ -348,7 +342,7 @@ new tooling stays private. Open-sourcing gopacket narrows that gap.
 - Kerberos authentication requires a valid ccache file (TGT or service ticket)
 - For Kerberos, use the FQDN hostname - not an IP address
 - If `KRB5CCNAME` is not set, tools will look for `<username>.ccache` in the current directory
-- All tools work through proxychains
+- The default build is `CGO_ENABLED=0` and does not target proxychains compatibility
 - This project is for authorized security testing and research purposes only
 
 ## License

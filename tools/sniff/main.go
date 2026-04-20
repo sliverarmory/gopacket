@@ -25,7 +25,6 @@ import (
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/google/gopacket/pcap"
 )
 
 // Supported datalink types
@@ -43,7 +42,7 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, `gopacket v0.1.0-beta - Copyright 2026 Google LLC
 
-Simple packet sniffer using pcap.
+Simple packet sniffer using native pure-Go packet capture.
 
 Usage: %s [options] [BPF filter]
 
@@ -82,7 +81,7 @@ Note: Requires root/CAP_NET_RAW privileges.
 }
 
 func listInterfaces() {
-	devices, err := pcap.FindAllDevs()
+	devices, err := availableInterfaces()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[-] Error: %v\n", err)
 		os.Exit(1)
@@ -94,12 +93,8 @@ func listInterfaces() {
 		if dev.Description != "" {
 			desc = fmt.Sprintf("%s (%s)", dev.Name, dev.Description)
 		}
-		var addrs []string
-		for _, addr := range dev.Addresses {
-			addrs = append(addrs, addr.IP.String())
-		}
-		if len(addrs) > 0 {
-			desc = fmt.Sprintf("%s [%s]", desc, strings.Join(addrs, ", "))
+		if len(dev.Addresses) > 0 {
+			desc = fmt.Sprintf("%s [%s]", desc, strings.Join(dev.Addresses, ", "))
 		}
 		fmt.Printf("%d - %s\n", i, desc)
 	}
@@ -118,9 +113,7 @@ func runSniffer(specifiedIface, filter string) error {
 		}
 	}
 
-	// Open interface for capturing
-	// snaplen=1500, promisc=false, timeout=100ms
-	handle, err := pcap.OpenLive(iface, 1500, false, pcap.BlockForever)
+	handle, err := openCaptureHandle(iface)
 	if err != nil {
 		return fmt.Errorf("failed to open interface %s: %v", iface, err)
 	}
@@ -135,9 +128,10 @@ func runSniffer(specifiedIface, filter string) error {
 		return fmt.Errorf("datalink type not supported: %d (%s)", linkType, linkType.String())
 	}
 
-	// Set BPF filter if provided
+	source := gopacket.PacketDataSource(handle)
 	if filter != "" {
-		if err := handle.SetBPFFilter(filter); err != nil {
+		source, err = newFilteredSource(handle, filter)
+		if err != nil {
 			return fmt.Errorf("failed to set BPF filter '%s': %v", filter, err)
 		}
 	}
@@ -150,7 +144,7 @@ func runSniffer(specifiedIface, filter string) error {
 	fmt.Println()
 
 	// Start packet capture
-	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
+	packetSource := gopacket.NewPacketSource(source, handle.LinkType())
 	for packet := range packetSource.Packets() {
 		printPacket(packet)
 	}
@@ -159,8 +153,7 @@ func runSniffer(specifiedIface, filter string) error {
 }
 
 func getInterface() (string, error) {
-	// Find all available interfaces
-	devices, err := pcap.FindAllDevs()
+	devices, err := availableInterfaces()
 	if err != nil {
 		return "", fmt.Errorf("failed to find interfaces: %v", err)
 	}
@@ -169,10 +162,8 @@ func getInterface() (string, error) {
 		return "", fmt.Errorf("you don't have enough permissions to open any interface on this system")
 	}
 
-	// Filter to only interfaces that are up and have addresses
-	var validDevices []pcap.Interface
+	var validDevices []interfaceInfo
 	for _, dev := range devices {
-		// Skip loopback for default selection, but still list it
 		validDevices = append(validDevices, dev)
 	}
 
@@ -192,13 +183,8 @@ func getInterface() (string, error) {
 		if dev.Description != "" {
 			desc = fmt.Sprintf("%s (%s)", dev.Name, dev.Description)
 		}
-		// Show addresses if available
-		var addrs []string
-		for _, addr := range dev.Addresses {
-			addrs = append(addrs, addr.IP.String())
-		}
-		if len(addrs) > 0 {
-			desc = fmt.Sprintf("%s [%s]", desc, strings.Join(addrs, ", "))
+		if len(dev.Addresses) > 0 {
+			desc = fmt.Sprintf("%s [%s]", desc, strings.Join(dev.Addresses, ", "))
 		}
 		fmt.Printf("%d - %s\n", i, desc)
 	}
@@ -218,6 +204,41 @@ func getInterface() (string, error) {
 	}
 
 	return validDevices[idx].Name, nil
+}
+
+type interfaceInfo struct {
+	Name        string
+	Description string
+	Addresses   []string
+}
+
+func availableInterfaces() ([]interfaceInfo, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+
+	devices := make([]interfaceInfo, 0, len(ifaces))
+	for _, iface := range ifaces {
+		info := interfaceInfo{
+			Name: iface.Name,
+		}
+
+		addrs, err := iface.Addrs()
+		if err == nil {
+			for _, addr := range addrs {
+				switch a := addr.(type) {
+				case *net.IPNet:
+					info.Addresses = append(info.Addresses, a.IP.String())
+				case *net.IPAddr:
+					info.Addresses = append(info.Addresses, a.IP.String())
+				}
+			}
+		}
+
+		devices = append(devices, info)
+	}
+	return devices, nil
 }
 
 func getNetworkInfo(ifaceName string) (string, string) {

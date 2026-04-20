@@ -15,12 +15,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/google/gopacket/pcap"
 	"github.com/google/gopacket/pcapgo"
 )
 
@@ -58,6 +59,56 @@ type ConnectionWriter struct {
 	writer *pcapgo.Writer
 }
 
+type captureReader interface {
+	gopacket.PacketDataSource
+	LinkType() layers.LinkType
+	SnapLen() uint32
+	Close() error
+}
+
+type pcapReader struct {
+	file   *os.File
+	reader *pcapgo.Reader
+}
+
+func (r *pcapReader) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	return r.reader.ReadPacketData()
+}
+
+func (r *pcapReader) LinkType() layers.LinkType {
+	return r.reader.LinkType()
+}
+
+func (r *pcapReader) SnapLen() uint32 {
+	return r.reader.Snaplen()
+}
+
+func (r *pcapReader) Close() error {
+	return r.file.Close()
+}
+
+type pcapNGReader struct {
+	file    *os.File
+	reader  *pcapgo.NgReader
+	snapLen uint32
+}
+
+func (r *pcapNGReader) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	return r.reader.ReadPacketData()
+}
+
+func (r *pcapNGReader) LinkType() layers.LinkType {
+	return r.reader.LinkType()
+}
+
+func (r *pcapNGReader) SnapLen() uint32 {
+	return r.snapLen
+}
+
+func (r *pcapNGReader) Close() error {
+	return r.file.Close()
+}
+
 func main() {
 	fmt.Println("gopacket v0.1.0-beta - Copyright 2026 Google LLC")
 	fmt.Println()
@@ -79,10 +130,9 @@ func main() {
 }
 
 func splitPcap(filename string) error {
-	// Open the pcap file
-	handle, err := pcap.OpenOffline(filename)
+	handle, err := openCaptureReader(filename)
 	if err != nil {
-		return fmt.Errorf("failed to open pcap file: %v", err)
+		return err
 	}
 	defer handle.Close()
 
@@ -99,14 +149,6 @@ func splitPcap(filename string) error {
 		return fmt.Errorf("datalink type not supported: %d (%s)", linkType, linkType.String())
 	}
 
-	// Set BPF filter for TCP packets
-	if err := handle.SetBPFFilter("ip proto \\tcp"); err != nil {
-		// Try without escape
-		if err := handle.SetBPFFilter("tcp"); err != nil {
-			return fmt.Errorf("failed to set BPF filter: %v", err)
-		}
-	}
-
 	// Map to track connections and their writers
 	connections := make(map[string]*ConnectionWriter)
 	defer func() {
@@ -116,8 +158,11 @@ func splitPcap(filename string) error {
 		}
 	}()
 
-	// Get snapshot length for writers
+	// Get snapshot length for writers.
 	snapLen := handle.SnapLen()
+	if snapLen == 0 {
+		snapLen = 65535
+	}
 
 	// Process packets
 	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
@@ -180,4 +225,53 @@ func splitPcap(filename string) error {
 
 	fmt.Printf("\n[*] Split into %d connection files\n", len(connections))
 	return nil
+}
+
+func openCaptureReader(filename string) (captureReader, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open capture file: %v", err)
+	}
+
+	reader, err := pcapgo.NewReader(file)
+	if err == nil {
+		return &pcapReader{file: file, reader: reader}, nil
+	}
+
+	if closeErr := file.Close(); closeErr != nil {
+		return nil, fmt.Errorf("failed to close capture file after pcap parse error: %v", closeErr)
+	}
+
+	file, err = os.Open(filename)
+	if err != nil {
+		return nil, fmt.Errorf("failed to reopen capture file: %v", err)
+	}
+
+	ngReader, ngErr := pcapgo.NewNgReader(file, pcapgo.DefaultNgReaderOptions)
+	if ngErr == nil {
+		snapLen := uint32(65535)
+		if ngReader.NInterfaces() > 0 {
+			iface, ifaceErr := ngReader.Interface(0)
+			if ifaceErr == nil && iface.SnapLength != 0 {
+				snapLen = iface.SnapLength
+			}
+		}
+		return &pcapNGReader{file: file, reader: ngReader, snapLen: snapLen}, nil
+	}
+
+	if closeErr := file.Close(); closeErr != nil {
+		return nil, fmt.Errorf("failed to close capture file after pcapng parse error: %v", closeErr)
+	}
+
+	return nil, fmt.Errorf("failed to parse capture file as pcap (%v) or pcapng (%v)", normalizeEOF(err), normalizeEOF(ngErr))
+}
+
+func normalizeEOF(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
